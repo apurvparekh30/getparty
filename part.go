@@ -43,6 +43,7 @@ type Part struct {
 	firstResp *firstHttpResponseContext // shared among parts
 	logger    *log.Logger
 	output    *outFile
+	expUpd    chan<- expVarUpd
 	single    bool
 }
 
@@ -366,6 +367,10 @@ func (p *Part) download(location string, opt downloadOptions) (err error) {
 				}
 
 				p.Written += int64(n)
+
+				if p.expUpd != nil {
+					p.expUpd <- expVarUpd{p.Id, p.Written}
+				}
 
 				if !p.single {
 					p.progress.incrTotal(n)

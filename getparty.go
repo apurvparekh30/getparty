@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,6 +121,10 @@ type options struct {
 		TopN    uint   `long:"top" value-name:"n" default:"1" description:"list top n mirrors, download condition n=1"`
 		Pass    uint   `long:"pass" value-name:"n" default:"1" description:"query each mirror n times to get average result"`
 	} `group:"Best-mirror Options" namespace:"mirror"`
+	Expose struct {
+		Host string `long:"host" value-name:"host" description:"host (optional)"`
+		Port uint   `long:"port" value-name:"port" description:"port (required)"`
+	} `group:"Expose progress (host:port/debug/vars)" namespace:"expose"`
 	Positional struct {
 		Location string `positional-arg-name:"<url>" description:"http location"`
 	} `positional-args:"yes"`
@@ -299,6 +304,24 @@ func (m *Cmd) Run(args []string, version, commit string) (err error) {
 	session.summary(m.loggers)
 	m.loggers[INFO].Printf("Saving to: %q", outputName)
 
+	var expUpd chan expVarUpd
+	if port := int(m.opt.Expose.Port); port != 0 {
+		addr := m.opt.Expose.Host + ":" + strconv.Itoa(port)
+		m.loggers[DBUG].Printf("Exposing progress at %s/debug/vars", addr)
+		srv := &http.Server{Addr: addr}
+		defer func() {
+			m.loggers[DBUG].Printf("Expvar server shutdown: %v", srv.Shutdown(m.Ctx))
+		}()
+		expUpd = expPublish(m.Ctx, session)
+		go func() {
+			err := srv.ListenAndServe()
+			if !errors.Is(err, http.ErrServerClosed) {
+				recoverHandler.Do(session.cancel)
+				panic(err)
+			}
+		}()
+	}
+
 	for _, p := range session.Parts {
 		if err := p.init(session); err != nil {
 			recoverHandler.Do(session.cancel)
@@ -310,6 +333,7 @@ func (m *Cmd) Run(args []string, version, commit string) (err error) {
 		}
 		p.ctx, p.cancel = context.WithCancel(m.Ctx)
 		p.patcher = patcher
+		p.expUpd = expUpd
 		p.firstResp = firstResp
 		p.progress = progress
 		p.logger = log.New(m.Err, fmt.Sprintf(prefixFormat, p.name, 0), log.LstdFlags)
