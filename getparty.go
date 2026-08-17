@@ -308,11 +308,14 @@ func (m *Cmd) Run(args []string, version, commit string) (err error) {
 	if port := int(m.opt.Expose.Port); port != 0 {
 		addr := m.opt.Expose.Host + ":" + strconv.Itoa(port)
 		m.loggers[DBUG].Printf("Exposing progress at %s/debug/vars", addr)
-		srv := &http.Server{Addr: addr}
+		exporter := newProgressExporter(session)
+		mux := http.NewServeMux()
+		mux.Handle("/debug/vars", exporter)
+		srv := &http.Server{Addr: addr, Handler: mux}
 		defer func() {
-			m.loggers[DBUG].Printf("Expvar server shutdown: %v", srv.Shutdown(m.Ctx))
+			m.loggers[DBUG].Printf("Progress server shutdown: %v", srv.Shutdown(m.Ctx))
 		}()
-		expUpd = expPublish(m.Ctx, session)
+		expUpd = exporter.serve(m.Ctx, session.activePartsCount())
 		go func() {
 			err := srv.ListenAndServe()
 			if !errors.Is(err, http.ErrServerClosed) {
